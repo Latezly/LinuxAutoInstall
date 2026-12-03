@@ -1,1 +1,80 @@
-# linux-initialization
+# LinuxAutoInstall
+
+Debian 服务器的无人值守安装与初始化脚本。仓库包含两部分：
+
+| 文件 | 作用 |
+| --- | --- |
+| `auto.preseed` | Debian Installer 的 preseed 应答文件，实现全自动装机（分区、时区、镜像源、root 账户等），装完后自动拉取并执行 `init.sh` |
+| `init.sh` | 系统初始化脚本，可在任意已安装好的 Debian 10/11/12/13 上单独运行 |
+
+## init.sh 做了什么
+
+按顺序执行以下步骤：
+
+1. **配置 SSH 公钥**：写入 `/root/.ssh/authorized_keys`（**会覆盖原有内容**）
+2. **写入全局 bashrc**：覆盖 `/etc/bash.bashrc`，包括彩色提示符（显示当前目录文件总大小）、`ls`/`grep` 配色、常用 alias，以及 `big_file`、`get_ip`、`nat_type`、`swap` 等小工具函数
+3. **让 root 登录时加载 bashrc**：在 `/root/.profile` 中追加 `source /etc/bash.bashrc`
+4. **更换 APT 源**：根据 `/etc/os-release` 识别 Debian 版本（buster / bullseye / bookworm / trixie），重写 `/etc/apt/sources.list`，默认镜像为 `https://mirrors.cernet.edu.cn`
+5. **安装常用软件**：非交互模式下 `apt upgrade`（保留已有配置文件），并安装 `git curl wget vim screen htop python3 jq vnstat iftop nload net-tools prometheus-node-exporter neofetch network-manager` 等
+6. **配置 Node Exporter**：启用 HTTP Basic Auth（用户 `prometheus`，配置文件 `/etc/node_exporter/web.yml`），重启并设为开机自启
+7. **加固 SSH**：端口改为 **4747**，root 仅允许密钥登录，禁用密码登录，然后重启 sshd
+8. **清空 `/etc/motd`**
+
+> [!WARNING]
+> 脚本会**覆盖 `authorized_keys`、关闭密码登录并把 SSH 端口改为 4747**。如果你不是仓库作者，请先 fork 本仓库，把 `configure_ssh_keys` 中的公钥和 `web.yml` 中的密码哈希换成你自己的，否则执行后你将无法再通过 SSH 登录这台机器。
+>
+> 在云服务器上执行前，请确认安全组 / 防火墙已放行 **TCP 4747**。
+
+## 快速使用：一条命令拉取并执行
+
+以 root 身份执行，仅支持 Debian 10 / 11 / 12 / 13。`--mirrors` 用来指定 APT 镜像，可以只写主机名（默认走 https），也可以带上 `http://` 或 `https://`，不传时默认用 `https://mirrors.cernet.edu.cn`：
+
+```bash
+bash <(curl -fsSL https://gh-proxy.com/raw.githubusercontent.com/Latezly/LinuxAutoInstall/main/init.sh) --mirrors http://mirrors.tencentyun.com
+```
+
+## 全自动装机：auto.preseed
+
+`auto.preseed` 用于 Debian 安装镜像（netinst）的全自动安装，主要配置如下：
+
+- **语言/键盘**：`en_US.UTF-8`，美式键盘
+- **网络**：自动选择网卡、DHCP，主机名 `debian`
+- **镜像源**：`mirrors.tencent.com`（含 security 源）
+- **账户**：不创建普通用户，仅启用 root（密码以哈希形式写在文件中）
+- **时区**：`Asia/Shanghai`，启用 NTP
+- **分区**：UEFI + GPT，自动选择 `/dev/sda`，不存在则用 `/dev/nvme0n1`；1 GB ESP（`/boot/efi`）+ 剩余空间全部给 `/`（ext4），**不创建 swap**，并自动清除已有的 LVM / RAID
+- **软件**：标准系统 + `openssh-server`
+- **安装完成后**：通过 `late_command` 从 gh-proxy 下载 `init.sh` 并在新系统中执行，然后自动重启
+
+> [!CAUTION]
+> preseed 会**无确认地清空目标磁盘**。请确认机器上没有需要保留的数据。使用前请把 `passwd/root-password-crypted` 换成你自己的密码哈希（可用 `mkpasswd -m sha-512` 生成）。
+
+### 使用方法
+
+1. 用 Debian netinst ISO 启动机器（UEFI 模式）
+2. 在启动菜单选中 **Install**（或 Advanced options → Automated install），按 `e` 编辑启动项
+3. 在 `linux` 那一行末尾追加：
+
+   ```
+   auto=true priority=critical url=https://gh-proxy.com/raw.githubusercontent.com/Latezly/LinuxAutoInstall/main/auto.preseed
+   ```
+
+4. 按 `Ctrl+X` 或 `F10` 启动，等待安装完成并自动重启
+
+> 安装器需要先联网才能下载 preseed 文件，所以网络必须能通过 DHCP 自动获取地址。如需静态 IP，可取消 `auto.preseed` 中 `netcfg` 相关注释，并在启动参数中一并传入。
+
+## 执行后如何登录
+
+```bash
+ssh -p 4747 root@<服务器IP>
+```
+
+Node Exporter 默认监听 `9100` 端口，访问时需要 Basic Auth（用户名 `prometheus`）。
+
+## 自定义
+
+- **SSH 公钥**：修改 `init.sh` 中 `configure_ssh_keys` 的 heredoc
+- **SSH 端口**：修改 `modify_ssh_config` 中的 `Port 4747`
+- **软件包**：修改 `install_packages` 中的 `apt -y install` 列表
+- **Node Exporter 密码**：替换 `web.yml` 中的 bcrypt 哈希（可用 `htpasswd -nBC 12 "" | tr -d ':\n'` 生成）
+- **自用 fork**：fork 后记得把 README 中的 URL 和 `auto.preseed` 里 `late_command` 的地址改成你自己的仓库

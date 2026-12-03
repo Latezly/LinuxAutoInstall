@@ -164,11 +164,22 @@ change_apt_source() {
             ;;
     esac
 
+    # 支持 "mirrors.example.com" 或 "http(s)://mirrors.example.com/"，未写协议时默认 https
+    MIRROR_URL="${MIRROR_HOST%/}"
+    case "$MIRROR_URL" in
+        http://*|https://*) ;;
+        *://*)
+            echo "不支持的镜像协议: $MIRROR_HOST"
+            exit 1
+            ;;
+        *) MIRROR_URL="https://$MIRROR_URL" ;;
+    esac
+
     cat > /etc/apt/sources.list << EOF
-deb https://$MIRROR_HOST/debian/ $CODENAME main contrib non-free non-free-firmware
-deb https://$MIRROR_HOST/debian/ $CODENAME-updates main contrib non-free non-free-firmware
-deb https://$MIRROR_HOST/debian/ $CODENAME-backports main contrib non-free non-free-firmware
-deb https://$MIRROR_HOST/debian-security $CODENAME-security main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian/ $CODENAME main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian/ $CODENAME-updates main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian/ $CODENAME-backports main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian-security $CODENAME-security main contrib non-free non-free-firmware
 EOF
 }
 
