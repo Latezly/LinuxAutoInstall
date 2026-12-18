@@ -1,16 +1,22 @@
 #!/bin/bash
 set -e
 
-MIRROR_HOST="mirrors.ustc.edu.cn"
+# 默认用内网镜像缓存；探测不可达时（不在内网）自动回退到 FALLBACK_MIRROR
+# 用 --mirrors 显式指定时不探测、不回退
+MIRROR_HOST="mirrors.late.moe"
+FALLBACK_MIRROR="https://mirrors.ustc.edu.cn"
+MIRROR_EXPLICIT=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --mirrors)
             MIRROR_HOST="$2"
+            MIRROR_EXPLICIT=1
             shift 2
             ;;
         --mirrors=*)
             MIRROR_HOST="${1#*=}"
+            MIRROR_EXPLICIT=1
             shift
             ;;
         *)
@@ -144,6 +150,17 @@ ensure_ca_certificates() {
     fi
 }
 
+mirror_reachable() {
+    # 用 apt 自带的下载器探测 InRelease：不依赖 curl/wget，且带 apt 的 User-Agent，5 秒超时
+    local tmp rc=0
+    tmp=$(mktemp)
+    /usr/lib/apt/apt-helper -o APT::Sandbox::User=root \
+        -o Acquire::http::Timeout=5 -o Acquire::https::Timeout=5 -o Acquire::Retries=0 \
+        download-file "$1/debian/dists/$2/InRelease" "$tmp" >/dev/null 2>&1 || rc=1
+    rm -f "$tmp"
+    return $rc
+}
+
 change_apt_source() {
     if [ -f /etc/os-release ]; then
         . /etc/os-release
@@ -182,6 +199,12 @@ change_apt_source() {
             ;;
         *) MIRROR_URL="https://$MIRROR_URL" ;;
     esac
+
+    if [ "$MIRROR_EXPLICIT" = 0 ] && ! mirror_reachable "$MIRROR_URL" "$CODENAME"; then
+        echo "默认镜像 $MIRROR_URL 不可达（可能不在内网），改用 $FALLBACK_MIRROR"
+        MIRROR_URL="$FALLBACK_MIRROR"
+    fi
+    echo "APT 镜像: $MIRROR_URL"
 
     cat > /etc/apt/sources.list << EOF
 deb $MIRROR_URL/debian/ $CODENAME main contrib non-free non-free-firmware

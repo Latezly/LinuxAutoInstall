@@ -15,7 +15,7 @@ Debian 服务器的无人值守安装与初始化脚本。仓库包含两部分�
 2. **写入全局 bashrc**：覆盖 `/etc/bash.bashrc`，包括彩色提示符（显示当前目录文件总大小）、`ls`/`grep` 配色、常用 alias，以及 `big_file`、`get_ip`、`nat_type`、`swap` 等小工具函数
 3. **让 root 登录时加载 bashrc**：在 `/root/.profile` 中追加 `source /etc/bash.bashrc`
 4. **安装根证书**：若系统没有 `ca-certificates`，先用原有的源安装，保证后续 https 镜像源、`curl`/`wget` 能正常校验证书
-5. **更换 APT 源**：根据 `/etc/os-release` 识别 Debian 版本（buster / bullseye / bookworm / trixie），重写 `/etc/apt/sources.list`，默认镜像为 `https://mirrors.ustc.edu.cn`
+5. **更换 APT 源**：根据 `/etc/os-release` 识别 Debian 版本（buster / bullseye / bookworm / trixie），重写 `/etc/apt/sources.list`。默认使用内网镜像缓存 `https://mirrors.late.moe`，先用 apt 自带的下载器探测（超时 5 秒），不可达（不在内网）时自动回退到 `https://mirrors.ustc.edu.cn`
 6. **安装常用软件**：非交互模式下 `apt upgrade`（保留已有配置文件），并安装 `git curl wget vim screen htop python3 jq vnstat iftop nload net-tools prometheus-node-exporter neofetch network-manager` 等
 7. **配置每日自动更新**：安装 `unattended-upgrades`，**所有 APT 仓库**（含 Docker 等第三方源）每天自动升级，需要时自动重启，详见下文
 8. **配置 Node Exporter**：启用 HTTP Basic Auth（用户 `prometheus`，配置文件 `/etc/node_exporter/web.yml`），重启并设为开机自启
@@ -47,7 +47,7 @@ Debian 服务器的无人值守安装与初始化脚本。仓库包含两部分�
 
 ## 快速使用：一条命令拉取并执行
 
-以 root 身份执行，仅支持 Debian 10 / 11 / 12 / 13。`--mirrors` 用来指定 APT 镜像，可以只写主机名（默认走 https），也可以带上 `http://` 或 `https://`，不传时默认用 `https://mirrors.ustc.edu.cn`：
+以 root 身份执行，仅支持 Debian 10 / 11 / 12 / 13。`--mirrors` 用来指定 APT 镜像，可以只写主机名（默认走 https），也可以带上 `http://` 或 `https://`，不传时默认用 `https://mirrors.late.moe`（内网镜像缓存，不可达时自动回退到 `https://mirrors.ustc.edu.cn`）。显式传了 `--mirrors` 就不做探测，也不回退：
 
 ```bash
 bash <(curl -fsSL https://gh-proxy.com/raw.githubusercontent.com/Latezly/LinuxAutoInstall/main/init.sh) --mirrors http://mirrors.tencentyun.com
@@ -59,7 +59,7 @@ bash <(curl -fsSL https://gh-proxy.com/raw.githubusercontent.com/Latezly/LinuxAu
 
 - **语言/键盘**：`en_US.UTF-8`，美式键盘
 - **网络**：自动选择网卡、DHCP，主机名 `debian`
-- **镜像源**：`mirrors.tencent.com`（含 security 源）
+- **镜像源**：`mirrors.late.moe`（内网镜像缓存，走 http，含 security 源）。**只有局域网内可用**，在外网装机前要把 `mirror/http/hostname` 和 `apt-setup/security_host` 改成公网镜像（如 `mirrors.ustc.edu.cn`）
 - **账户**：不创建普通用户，仅启用 root（密码以哈希形式写在文件中）
 - **时区**：`Asia/Shanghai`，启用 NTP
 - **分区**：UEFI + GPT，自动选择 `/dev/sda`，不存在则用 `/dev/nvme0n1`；1 GB ESP（`/boot/efi`）+ 剩余空间全部给 `/`（ext4），**不创建 swap**，并自动清除已有的 LVM / RAID

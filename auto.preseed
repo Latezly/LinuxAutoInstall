@@ -24,7 +24,8 @@ d-i netcfg/get_domain string
 
 ### Mirror
 d-i mirror/country string manual
-d-i mirror/http/hostname string mirrors.tencent.com
+# 内网镜像缓存（http，路径与 USTC 一致），仅局域网可达
+d-i mirror/http/hostname string mirrors.late.moe
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 
@@ -103,7 +104,7 @@ d-i apt-setup/cdrom/set-first boolean false
 d-i apt-setup/cdrom/set-next boolean false
 d-i apt-setup/cdrom/set-failed boolean false
 #d-i apt-setup/use_mirror boolean false
-d-i apt-setup/security_host string mirrors.tencent.com
+d-i apt-setup/security_host string mirrors.late.moe
 
 ### Package selection
 # 标准安装
