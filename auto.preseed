@@ -98,8 +98,6 @@ d-i apt-setup/non-free boolean true
 d-i apt-setup/contrib boolean true
 # 选择了主要（main）软件包源，以确保安装基本软件。
 d-i apt-setup/services-select multiselect main
-# 允许在安装过程中使用未经身份验证的软件包源。
-d-i debian-installer/allow_unauthenticated boolean true
 # 光盘相关
 d-i apt-setup/cdrom/set-first boolean false
 d-i apt-setup/cdrom/set-next boolean false

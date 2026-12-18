@@ -14,11 +14,31 @@ Debian 服务器的无人值守安装与初始化脚本。仓库包含两部分�
 1. **配置 SSH 公钥**：写入 `/root/.ssh/authorized_keys`（**会覆盖原有内容**）
 2. **写入全局 bashrc**：覆盖 `/etc/bash.bashrc`，包括彩色提示符（显示当前目录文件总大小）、`ls`/`grep` 配色、常用 alias，以及 `big_file`、`get_ip`、`nat_type`、`swap` 等小工具函数
 3. **让 root 登录时加载 bashrc**：在 `/root/.profile` 中追加 `source /etc/bash.bashrc`
-4. **更换 APT 源**：根据 `/etc/os-release` 识别 Debian 版本（buster / bullseye / bookworm / trixie），重写 `/etc/apt/sources.list`，默认镜像为 `https://mirrors.cernet.edu.cn`
-5. **安装常用软件**：非交互模式下 `apt upgrade`（保留已有配置文件），并安装 `git curl wget vim screen htop python3 jq vnstat iftop nload net-tools prometheus-node-exporter neofetch network-manager` 等
-6. **配置 Node Exporter**：启用 HTTP Basic Auth（用户 `prometheus`，配置文件 `/etc/node_exporter/web.yml`），重启并设为开机自启
-7. **加固 SSH**：端口改为 **4747**，root 仅允许密钥登录，禁用密码登录，然后重启 sshd
-8. **清空 `/etc/motd`**
+4. **安装根证书**：若系统没有 `ca-certificates`，先用原有的源安装，保证后续 https 镜像源、`curl`/`wget` 能正常校验证书
+5. **更换 APT 源**：根据 `/etc/os-release` 识别 Debian 版本（buster / bullseye / bookworm / trixie），重写 `/etc/apt/sources.list`，默认镜像为 `https://mirrors.cernet.edu.cn`
+6. **安装常用软件**：非交互模式下 `apt upgrade`（保留已有配置文件），并安装 `git curl wget vim screen htop python3 jq vnstat iftop nload net-tools prometheus-node-exporter neofetch network-manager` 等
+7. **配置每日自动更新**：安装 `unattended-upgrades`，**所有 APT 仓库**（含 Docker 等第三方源）每天自动升级，需要时自动重启，详见下文
+8. **配置 Node Exporter**：启用 HTTP Basic Auth（用户 `prometheus`，配置文件 `/etc/node_exporter/web.yml`），重启并设为开机自启
+9. **配置 fail2ban**：SSH（4747）**3 次失败永久封禁**（统计窗口 1 年），本机与 `172.16.0.0/12` 内网不封禁；使用 systemd 后端读 journal、nftables 执行封禁，配置文件 `/etc/fail2ban/jail.local`
+10. **加固 SSH**：端口改为 **4747**，root 仅允许密钥登录，禁用密码登录，关闭 X11 转发；除主配置外还会写入 `/etc/ssh/sshd_config.d/00-hardening.conf`，防止云厂商镜像自带的配置覆盖；重启前先用 `sshd -t` 校验，校验失败则不重启
+11. **清空 `/etc/motd`**
+
+> [!TIP]
+> fail2ban 封禁是永久的。若误封了自己的 IP：`fail2ban-client set sshd unbanip <IP>`；查看封禁列表：`fail2ban-client status sshd`。
+
+### 每日自动更新
+
+| 项目 | 设置 |
+| --- | --- |
+| 更新范围 | 所有 APT 仓库（`Origins-Pattern` 为 `origin=*`），写在 `/etc/apt/apt.conf.d/52unattended-upgrades-local`，不改动软件包自带的 `50unattended-upgrades` |
+| 执行时间 | 每天 03:30 左右刷新软件包列表，04:00 执行升级（`apt-daily*.timer` 的 override） |
+| 自动重启 | 仅当升级产生 `/var/run/reboot-required`（内核、libc 等）时，在 **04:30** 重启 |
+| 其他 | 配置文件冲突时保留本地修改；自动删除不再使用的旧内核和依赖 |
+
+> [!NOTE]
+> - Docker（`docker-ce`、`containerd.io`）升级会重启 dockerd，所有容器会在 04:00 左右短暂中断。若不希望自动升级 Docker，在 `52unattended-upgrades-local` 中加入 `Unattended-Upgrade::Package-Blacklist { "docker-ce"; "containerd.io"; };`
+> - 物理机若新内核无法启动需要现场处理；不希望自动重启时把 `Automatic-Reboot` 改为 `"false"`
+> - 查看执行情况：`unattended-upgrade --dry-run -d`、`/var/log/unattended-upgrades/`
 
 > [!WARNING]
 > 脚本会**覆盖 `authorized_keys`、关闭密码登录并把 SSH 端口改为 4747**。如果你不是仓库作者，请先 fork 本仓库，把 `configure_ssh_keys` 中的公钥和 `web.yml` 中的密码哈希换成你自己的，否则执行后你将无法再通过 SSH 登录这台机器。

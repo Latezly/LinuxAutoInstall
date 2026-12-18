@@ -114,8 +114,8 @@ function download() { /usr/local/bin/webBenchmark_linux_x64 -c 16 -s "https://dl
 function download_stop() { /usr/bin/kill `ps -ef | grep webBenchmark_linux_x64 | grep -v grep | awk '{print $2}'` ; }
 function big_file() { du -h ./ --max-depth=1 | sort -hr | head -n 10 ; }
 function nat_type() { pystun -H stun.qq.com ; }
-function get_ip()   { curl -sS "http://api.myip.la/cn?json" | jq ; }
-function get_dns()  { curl -sS http://only-147889-117-153-99-19.nstool.yqkk.link/ | iconv -f gbk -t utf8 | sed 's/<br>/\n/g' ; echo; }
+function get_ip()   { curl -sS "https://api.myip.la/cn?json" | jq ; }
+function get_dns()  { curl -sS https://only-147889-117-153-99-19.nstool.yqkk.link/ | iconv -f gbk -t utf8 | sed 's/<br>/\n/g' ; echo; }
 
 function swap() {
 local TMPFILE=tmp.$$
@@ -133,6 +133,14 @@ EOF
 update_profile() {
     if ! grep -q 'source /etc/bash.bashrc' /root/.profile; then
         echo 'source /etc/bash.bashrc' >> /root/.profile
+    fi
+}
+
+ensure_ca_certificates() {
+    # 换成 https 镜像源之前，先用系统原有的源装好根证书，否则 apt / curl / wget 无法校验 https
+    if [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update && apt-get -y install ca-certificates
     fi
 }
 
@@ -187,7 +195,7 @@ install_packages() {
     export DEBIAN_FRONTEND=noninteractive
     export UCF_FORCE_CONFFOLD=1
     apt update && apt -y -o Dpkg::Options::="--force-confold" -o Dpkg::Options::="--force-confdef" upgrade
-    apt -y install git curl wget vim screen htop python3 python3-pip bc jq lrzsz vnstat sysstat nload iftop net-tools bash-completion prometheus-node-exporter unzip lm-sensors lrzsz neofetch network-manager
+    apt -y install ca-certificates git curl wget vim screen htop python3 python3-pip bc jq lrzsz vnstat sysstat nload iftop net-tools bash-completion prometheus-node-exporter unzip lm-sensors lrzsz neofetch network-manager
 }
 
 configure_node_exporter() {
@@ -212,10 +220,116 @@ EOF
     systemctl enable prometheus-node-exporter
 }
 
+configure_unattended_upgrades() {
+    export DEBIAN_FRONTEND=noninteractive
+    apt -y install unattended-upgrades
+
+    # 每天刷新软件包列表并执行自动升级，每 7 天清理一次下载缓存
+    cat > /etc/apt/apt.conf.d/20auto-upgrades << 'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+EOF
+
+    # 单独的配置文件，不改动软件包自带的 50unattended-upgrades，避免升级时产生配置冲突
+    cat > /etc/apt/apt.conf.d/52unattended-upgrades-local << 'EOF'
+// 由 LinuxAutoInstall/init.sh 生成：所有 APT 仓库每日自动升级，需要时自动重启
+
+// 清空 50unattended-upgrades 中默认的来源列表（默认只有 Debian 官方源），改为匹配所有仓库
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=*";
+};
+
+// 配置文件冲突时保留本地修改，避免卡在交互提示
+Dpkg::Options {
+        "--force-confdef";
+        "--force-confold";
+};
+
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+// 仅当升级产生 /var/run/reboot-required（内核、libc 等）时，在 04:30 自动重启
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+EOF
+
+    # 固定执行时间：03:30 左右刷新列表，04:00 执行升级，避开白天使用时段
+    mkdir -p /etc/systemd/system/apt-daily.timer.d /etc/systemd/system/apt-daily-upgrade.timer.d
+    cat > /etc/systemd/system/apt-daily.timer.d/override.conf << 'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=15m
+EOF
+    cat > /etc/systemd/system/apt-daily-upgrade.timer.d/override.conf << 'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=0
+EOF
+    # 在 preseed 的 chroot 环境中 systemctl 会忽略该请求，重启后自动生效
+    systemctl daemon-reload || true
+}
+
+configure_fail2ban() {
+    export DEBIAN_FRONTEND=noninteractive
+    # Debian 12 起默认不装 rsyslog，没有 /var/log/auth.log，必须用 systemd 后端读 journal
+    # 新装系统不一定有 iptables 命令，封禁动作统一用 nftables（与 Docker 的 iptables-nft 规则可共存）
+    apt -y install fail2ban python3-systemd nftables
+
+    cat > /etc/fail2ban/jail.local << 'EOF'
+# 由 LinuxAutoInstall/init.sh 生成
+[DEFAULT]
+banaction = nftables-multiport
+banaction_allports = nftables-allports
+# 3 次失败即永久封禁（统计窗口 1 年）
+bantime  = -1
+findtime = 1y
+maxretry = 3
+# 本机与内网不封禁（172.16.0.0/12 已包含 172.30.x.x）
+ignoreip = 127.0.0.1/8 ::1 172.16.0.0/12
+backend  = systemd
+
+[sshd]
+enabled  = true
+port     = 4747
+filter   = sshd
+# Debian 的服务名是 ssh.service；OpenSSH 9.8+（Debian 13）的登录失败日志由 sshd-session 进程写出
+journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service + _COMM=sshd + _COMM=sshd-session
+EOF
+
+    systemctl enable fail2ban
+    systemctl restart fail2ban || true
+}
+
 modify_ssh_config() {
+    # 主配置文件：端口不是"取第一个值"而是累加的，必须直接改主文件，避免同时监听 22 和 4747
     sed -i 's/^#\?Port .*/Port 4747/' /etc/ssh/sshd_config
-    sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin without-password/' /etc/ssh/sshd_config
+    sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
     sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config
+    sed -i 's/^#\?X11Forwarding .*/X11Forwarding no/' /etc/ssh/sshd_config
+
+    # Debian 11+ 的 sshd_config 会先 Include sshd_config.d/*.conf，而 sshd 对同一选项取第一次出现的值，
+    # 云厂商镜像常在该目录放 PasswordAuthentication yes 之类的配置覆盖主文件，因此再写一个最先被读取的文件
+    if grep -qE '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
+        mkdir -p /etc/ssh/sshd_config.d
+        cat > /etc/ssh/sshd_config.d/00-hardening.conf << 'EOF'
+# 由 LinuxAutoInstall/init.sh 生成，文件名以 00 开头以便最先被读取
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+X11Forwarding no
+EOF
+    fi
+
+    # 重启前先校验配置，避免写错配置导致 sshd 起不来、远程失联
+    mkdir -p /run/sshd
+    if ! /usr/sbin/sshd -t; then
+        echo "错误: sshd 配置校验失败，未重启 ssh 服务，请手动检查 /etc/ssh/sshd_config"
+        exit 1
+    fi
 
     if systemctl is-active --quiet ssh; then
         systemctl restart ssh
@@ -236,9 +350,12 @@ main() {
     configure_ssh_keys
     write_bashrc
     update_profile
+    ensure_ca_certificates
     change_apt_source
     install_packages
+    configure_unattended_upgrades
     configure_node_exporter
+    configure_fail2ban
     modify_ssh_config
     others
 }
