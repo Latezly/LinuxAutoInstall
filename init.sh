@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-MIRROR_HOST="mirrors.cernet.edu.cn"
+MIRROR_HOST="mirrors.ustc.edu.cn"
 
 while [ $# -gt 0 ]; do
     case "$1" in
