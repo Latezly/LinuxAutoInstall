@@ -18,7 +18,7 @@ Debian 服务器的无人值守安装与初始化脚本。仓库包含两部分�
 5. **更换 APT 源**：根据 `/etc/os-release` 识别 Debian 版本（buster / bullseye / bookworm / trixie），重写 `/etc/apt/sources.list`。默认使用内网镜像缓存 `https://mirrors.late.moe`，先用 apt 自带的下载器探测（超时 5 秒），不可达（不在内网）时自动回退到 `https://mirrors.ustc.edu.cn`
 6. **安装常用软件**：非交互模式下 `apt upgrade`（保留已有配置文件），并安装 `git curl wget vim screen htop python3 jq vnstat iftop nload net-tools prometheus-node-exporter neofetch network-manager` 等
 7. **配置每日自动更新**：安装 `unattended-upgrades`，**所有 APT 仓库**（含 Docker 等第三方源）每天自动升级，需要时自动重启，详见下文
-8. **配置 Node Exporter**：启用 HTTP Basic Auth（用户 `prometheus`，配置文件 `/etc/node_exporter/web.yml`），重启并设为开机自启
+8. **启用 Node Exporter**：使用软件包默认配置（监听 `9100`，无认证），设为开机自启
 9. **配置 fail2ban**：SSH（4747）**3 次失败永久封禁**（统计窗口 1 年），本机与 `172.16.0.0/12` 内网不封禁；使用 systemd 后端读 journal、nftables 执行封禁，配置文件 `/etc/fail2ban/jail.local`
 10. **加固 SSH**：端口改为 **4747**，root 仅允许密钥登录，禁用密码登录，关闭 X11 转发；除主配置外还会写入 `/etc/ssh/sshd_config.d/00-hardening.conf`，防止云厂商镜像自带的配置覆盖；重启前先用 `sshd -t` 校验，校验失败则不重启
 11. **清空 `/etc/motd`**
@@ -41,7 +41,7 @@ Debian 服务器的无人值守安装与初始化脚本。仓库包含两部分�
 > - 查看执行情况：`unattended-upgrade --dry-run -d`、`/var/log/unattended-upgrades/`
 
 > [!WARNING]
-> 脚本会**覆盖 `authorized_keys`、关闭密码登录并把 SSH 端口改为 4747**。如果你不是仓库作者，请先 fork 本仓库，把 `configure_ssh_keys` 中的公钥和 `web.yml` 中的密码哈希换成你自己的，否则执行后你将无法再通过 SSH 登录这台机器。
+> 脚本会**覆盖 `authorized_keys`、关闭密码登录并把 SSH 端口改为 4747**。如果你不是仓库作者，请先 fork 本仓库，把 `configure_ssh_keys` 中的公钥换成你自己的，否则执行后你将无法再通过 SSH 登录这台机器。
 >
 > 在云服务器上执行前，请确认安全组 / 防火墙已放行 **TCP 4747**。
 
@@ -89,12 +89,11 @@ bash <(curl -fsSL https://gh-proxy.com/raw.githubusercontent.com/Latezly/LinuxAu
 ssh -p 4747 root@<服务器IP>
 ```
 
-Node Exporter 默认监听 `9100` 端口，访问时需要 Basic Auth（用户名 `prometheus`）。
+Node Exporter 使用默认配置，监听 `9100` 端口，**没有认证**，能访问到这个端口的人都可以读取指标。公网机器请用安全组或防火墙限制 9100 的来源。
 
 ## 自定义
 
 - **SSH 公钥**：修改 `init.sh` 中 `configure_ssh_keys` 的 heredoc
 - **SSH 端口**：修改 `modify_ssh_config` 中的 `Port 4747`
 - **软件包**：修改 `install_packages` 中的 `apt -y install` 列表
-- **Node Exporter 密码**：替换 `web.yml` 中的 bcrypt 哈希（可用 `htpasswd -nBC 12 "" | tr -d ':\n'` 生成）
 - **自用 fork**：fork 后记得把 README 中的 URL 和 `auto.preseed` 里 `late_command` 的地址改成你自己的仓库

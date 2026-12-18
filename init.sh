@@ -222,25 +222,8 @@ install_packages() {
 }
 
 configure_node_exporter() {
-    mkdir -p /etc/node_exporter
-    cat > /etc/node_exporter/web.yml << 'EOF'
-# node_exporter HTTP basic auth
-basic_auth_users:
-  prometheus: $2b$12$iWvGeZc2EjerWBm62z9TkeX2qZ2C.Oh0PCaM2rrpvYajk9EZKP7.6
-EOF
-    chmod 600 /etc/node_exporter/web.yml
-    chown prometheus /etc/node_exporter/web.yml
-
-    cat > /etc/default/prometheus-node-exporter << 'EOF'
-# Set the command-line arguments to pass to the server.
-# Due to shell escaping, to pass backslashes for regexes, you need to double
-# them (\\d for \d). If running under systemd, you need to double them again
-# (\\\\d to mean \d), and escape newlines too.
-ARGS="--web.config.file=/etc/node_exporter/web.yml"
-EOF
-
-    systemctl restart prometheus-node-exporter
-    systemctl enable prometheus-node-exporter
+    # 使用软件包默认配置（/etc/default/prometheus-node-exporter 不做修改，监听 9100，无认证），只确保开机自启并运行
+    systemctl enable --now prometheus-node-exporter
 }
 
 configure_unattended_upgrades() {
