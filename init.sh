@@ -221,11 +221,6 @@ install_packages() {
     apt -y install ca-certificates git curl wget vim screen htop python3 python3-pip bc jq lrzsz vnstat sysstat nload iftop net-tools bash-completion prometheus-node-exporter unzip lm-sensors lrzsz neofetch network-manager
 }
 
-configure_node_exporter() {
-    # 使用软件包默认配置（/etc/default/prometheus-node-exporter 不做修改，监听 9100，无认证），只确保开机自启并运行
-    systemctl enable --now prometheus-node-exporter
-}
-
 configure_unattended_upgrades() {
     export DEBIAN_FRONTEND=noninteractive
     apt -y install unattended-upgrades
@@ -360,7 +355,6 @@ main() {
     change_apt_source
     install_packages
     configure_unattended_upgrades
-    configure_node_exporter
     configure_fail2ban
     modify_ssh_config
     others
