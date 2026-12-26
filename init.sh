@@ -6,6 +6,10 @@ set -e
 MIRROR_HOST="mirrors.late.moe"
 FALLBACK_MIRROR="https://mirrors.ustc.edu.cn"
 MIRROR_EXPLICIT=0
+SSH_PORT=4747
+
+# Ubuntu 22.04 的 needrestart 会在 apt 升级后弹出交互式的服务重启提示，设为自动重启以免卡住
+export NEEDRESTART_MODE=a
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -25,6 +29,58 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+detect_os() {
+    # 在改动系统之前识别发行版，不支持的系统直接退出，避免留下改了一半的状态
+    if [ ! -f /etc/os-release ]; then
+        echo "无法检测系统版本：缺少 /etc/os-release"
+        exit 1
+    fi
+    . /etc/os-release
+    OS_ID="$ID"
+    OS_VERSION="$VERSION_ID"
+
+    case "$OS_ID" in
+        debian)
+            case "$OS_VERSION" in
+                10) CODENAME="buster" ;;
+                11) CODENAME="bullseye" ;;
+                12) CODENAME="bookworm" ;;
+                13) CODENAME="trixie" ;;
+                *)
+                    echo "未支持的 Debian 版本: ${OS_VERSION:-未知}"
+                    exit 1
+                    ;;
+            esac
+            ;;
+        ubuntu)
+            case "$OS_VERSION" in
+                22.04|24.04|26.04) CODENAME="${VERSION_CODENAME:-$UBUNTU_CODENAME}" ;;
+                *)
+                    echo "未支持的 Ubuntu 版本: ${OS_VERSION:-未知}"
+                    exit 1
+                    ;;
+            esac
+            ;;
+        *)
+            echo "未支持的系统: ${PRETTY_NAME:-$OS_ID}（仅支持 Debian 10/11/12/13、Ubuntu 22.04/24.04/26.04）"
+            exit 1
+            ;;
+    esac
+
+    if [ -z "$CODENAME" ]; then
+        echo "无法从 /etc/os-release 获取版本代号"
+        exit 1
+    fi
+    echo "检测到系统: ${PRETTY_NAME:-$OS_ID $OS_VERSION}（${CODENAME}）"
+}
+
+backup_file() {
+    # 只保留第一次的备份（即系统原始文件），重复执行脚本不会覆盖它；.bak 后缀会被 apt 静默忽略
+    if [ -f "$1" ] && [ ! -e "$1.bak" ]; then
+        cp -a "$1" "$1.bak"
+    fi
+}
 
 configure_ssh_keys() {
     mkdir -p /root/.ssh
@@ -152,43 +208,72 @@ ensure_ca_certificates() {
 
 mirror_reachable() {
     # 用 apt 自带的下载器探测 InRelease：不依赖 curl/wget，且带 apt 的 User-Agent，5 秒超时
+    # $1 为仓库地址（如 https://mirrors.example.com/debian），$2 为版本代号
     local tmp rc=0
     tmp=$(mktemp)
     /usr/lib/apt/apt-helper -o APT::Sandbox::User=root \
         -o Acquire::http::Timeout=5 -o Acquire::https::Timeout=5 -o Acquire::Retries=0 \
-        download-file "$1/debian/dists/$2/InRelease" "$tmp" >/dev/null 2>&1 || rc=1
+        download-file "$1/dists/$2/InRelease" "$tmp" >/dev/null 2>&1 || rc=1
     rm -f "$tmp"
     return $rc
 }
 
-change_apt_source() {
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        DEBIAN_VERSION=$VERSION_ID
+repo_path() {
+    # Ubuntu 只有 amd64/i386 在 /ubuntu，arm64 等其他架构在 /ubuntu-ports
+    if [ "$OS_ID" = "ubuntu" ]; then
+        case "$(dpkg --print-architecture)" in
+            amd64|i386) echo "ubuntu" ;;
+            *) echo "ubuntu-ports" ;;
+        esac
     else
-        echo "无法检测 Debian 版本"
-        exit 1
+        echo "debian"
+    fi
+}
+
+write_debian_sources() {
+    backup_file /etc/apt/sources.list
+    cat > /etc/apt/sources.list << EOF
+deb $MIRROR_URL/debian/ $CODENAME main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian/ $CODENAME-updates main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian/ $CODENAME-backports main contrib non-free non-free-firmware
+deb $MIRROR_URL/debian-security $CODENAME-security main contrib non-free non-free-firmware
+EOF
+}
+
+write_ubuntu_sources() {
+    local repo="$MIRROR_URL/$(repo_path)/"
+    local components="main restricted universe multiverse"
+
+    if [ "$OS_VERSION" = "22.04" ]; then
+        backup_file /etc/apt/sources.list
+        cat > /etc/apt/sources.list << EOF
+deb $repo $CODENAME $components
+deb $repo $CODENAME-updates $components
+deb $repo $CODENAME-backports $components
+deb $repo $CODENAME-security $components
+EOF
+        return
     fi
 
-    case "$DEBIAN_VERSION" in
-        "10")
-            CODENAME="buster"
-            ;;
-        "11")
-            CODENAME="bullseye"
-            ;;
-        "12")
-            CODENAME="bookworm"
-            ;;
-        "13")
-            CODENAME="trixie"
-            ;;
-        *)
-            echo "未支持的 Debian 版本: $DEBIAN_VERSION"
-            exit 1
-            ;;
-    esac
+    # 24.04 起官方源改为 deb822 格式的 ubuntu.sources；若再写一份 sources.list 会重复生效，所以只改这一个文件
+    backup_file /etc/apt/sources.list.d/ubuntu.sources
+    cat > /etc/apt/sources.list.d/ubuntu.sources << EOF
+# 由 LinuxAutoInstall/init.sh 生成，原文件备份为 ubuntu.sources.bak
+Types: deb
+URIs: $repo
+Suites: $CODENAME $CODENAME-updates $CODENAME-backports $CODENAME-security
+Components: $components
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
 
+    # 从旧版本升级上来的机器 sources.list 里可能还有源，清空以免与 ubuntu.sources 重复
+    if grep -qE '^\s*deb' /etc/apt/sources.list 2>/dev/null; then
+        backup_file /etc/apt/sources.list
+        echo "# Ubuntu 的源已移至 /etc/apt/sources.list.d/ubuntu.sources" > /etc/apt/sources.list
+    fi
+}
+
+change_apt_source() {
     # 支持 "mirrors.example.com" 或 "http(s)://mirrors.example.com/"，未写协议时默认 https
     MIRROR_URL="${MIRROR_HOST%/}"
     case "$MIRROR_URL" in
@@ -200,25 +285,36 @@ change_apt_source() {
         *) MIRROR_URL="https://$MIRROR_URL" ;;
     esac
 
-    if [ "$MIRROR_EXPLICIT" = 0 ] && ! mirror_reachable "$MIRROR_URL" "$CODENAME"; then
+    if [ "$MIRROR_EXPLICIT" = 0 ] && ! mirror_reachable "$MIRROR_URL/$(repo_path)" "$CODENAME"; then
         echo "默认镜像 $MIRROR_URL 不可达（可能不在内网），改用 $FALLBACK_MIRROR"
         MIRROR_URL="$FALLBACK_MIRROR"
     fi
-    echo "APT 镜像: $MIRROR_URL"
+    echo "APT 镜像: $MIRROR_URL/$(repo_path)"
 
-    cat > /etc/apt/sources.list << EOF
-deb $MIRROR_URL/debian/ $CODENAME main contrib non-free non-free-firmware
-deb $MIRROR_URL/debian/ $CODENAME-updates main contrib non-free non-free-firmware
-deb $MIRROR_URL/debian/ $CODENAME-backports main contrib non-free non-free-firmware
-deb $MIRROR_URL/debian-security $CODENAME-security main contrib non-free non-free-firmware
-EOF
+    if [ "$OS_ID" = "ubuntu" ]; then
+        write_ubuntu_sources
+    else
+        write_debian_sources
+    fi
+}
+
+pkg_available() {
+    # 软件源里没有该包时，输出为空或 "Candidate: (none)"；固定 C 语言环境避免输出被翻译
+    LC_ALL=C apt-cache policy "$1" 2>/dev/null | grep -qE '^\s*Candidate: [^(]'
 }
 
 install_packages() {
     export DEBIAN_FRONTEND=noninteractive
     export UCF_FORCE_CONFFOLD=1
     apt update && apt -y -o Dpkg::Options::="--force-confold" -o Dpkg::Options::="--force-confdef" upgrade
-    apt -y install ca-certificates git curl wget vim screen htop python3 python3-pip bc jq lrzsz vnstat sysstat nload iftop net-tools bash-completion prometheus-node-exporter unzip lm-sensors lrzsz neofetch network-manager
+
+    # neofetch 已停止维护，Debian 13 / Ubuntu 26.04 的源里已移除，改装 fastfetch
+    local fetch_pkg="neofetch"
+    if ! pkg_available neofetch; then
+        fetch_pkg="fastfetch"
+    fi
+
+    apt -y install ca-certificates git curl wget vim screen htop python3 python3-pip bc jq lrzsz vnstat sysstat nload iftop net-tools bash-completion prometheus-node-exporter unzip lm-sensors "$fetch_pkg" network-manager
 }
 
 configure_unattended_upgrades() {
@@ -281,7 +377,7 @@ configure_fail2ban() {
     # 新装系统不一定有 iptables 命令，封禁动作统一用 nftables（与 Docker 的 iptables-nft 规则可共存）
     apt -y install fail2ban python3-systemd nftables
 
-    cat > /etc/fail2ban/jail.local << 'EOF'
+    cat > /etc/fail2ban/jail.local << EOF
 # 由 LinuxAutoInstall/init.sh 生成
 [DEFAULT]
 banaction = nftables-multiport
@@ -296,9 +392,9 @@ backend  = systemd
 
 [sshd]
 enabled  = true
-port     = 4747
+port     = $SSH_PORT
 filter   = sshd
-# Debian 的服务名是 ssh.service；OpenSSH 9.8+（Debian 13）的登录失败日志由 sshd-session 进程写出
+# Debian / Ubuntu 的服务名都是 ssh.service；OpenSSH 9.8+（Debian 13、Ubuntu 26.04）的登录失败日志由 sshd-session 进程写出
 journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service + _COMM=sshd + _COMM=sshd-session
 EOF
 
@@ -308,7 +404,7 @@ EOF
 
 modify_ssh_config() {
     # 主配置文件：端口不是"取第一个值"而是累加的，必须直接改主文件，避免同时监听 22 和 4747
-    sed -i 's/^#\?Port .*/Port 4747/' /etc/ssh/sshd_config
+    sed -i "s/^#\?Port .*/Port $SSH_PORT/" /etc/ssh/sshd_config
     sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
     sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config
     sed -i 's/^#\?X11Forwarding .*/X11Forwarding no/' /etc/ssh/sshd_config
@@ -332,12 +428,29 @@ EOF
         exit 1
     fi
 
-    if systemctl is-active --quiet ssh; then
+    # Ubuntu 若启用了 ufw，先放行新端口，否则切换端口后会失联
+    if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+        ufw allow "$SSH_PORT/tcp" comment 'SSH (LinuxAutoInstall)'
+    fi
+
+    local restarted=1
+    if systemctl is-enabled --quiet ssh.socket 2>/dev/null || systemctl is-active --quiet ssh.socket 2>/dev/null; then
+        # Ubuntu 24.04 起默认由 ssh.socket 监听端口（socket 激活），只重启 ssh.service 不会换端口。
+        # sshd-socket-generator 在 daemon-reload 时根据 sshd_config 的 Port 生成监听地址；
+        # ssh.service 依赖 ssh.socket，会随之重启，KillMode=process 保证已建立的会话不断开
+        systemctl daemon-reload
+        systemctl restart ssh.socket
+    elif systemctl is-active --quiet ssh; then
         systemctl restart ssh
     elif systemctl is-active --quiet sshd; then
         systemctl restart sshd
     else
+        restarted=0
         echo "警告: 未找到 ssh 服务，请手动检查"
+    fi
+
+    if [ "$restarted" = 1 ] && command -v ss >/dev/null 2>&1 && ! ss -ltn "sport = :$SSH_PORT" | grep -q ":$SSH_PORT"; then
+        echo "警告: 未检测到 SSH 在 $SSH_PORT 端口监听，断开当前会话前请手动检查"
     fi
 }
 
@@ -348,6 +461,7 @@ others(){
 
 
 main() {
+    detect_os
     configure_ssh_keys
     write_bashrc
     update_profile
